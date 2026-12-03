@@ -52,6 +52,7 @@ function ensureLedgerAdminUi() {
         </div>
         <div class="cashflow-page-actions cashflow-no-print">
           <button id="cashFlowRefresh" type="button" class="small-button">↻ Refresh</button>
+          <button id="cashFlowDownload" type="button" class="small-button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:middle;margin-right:5px"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Download Cash Flow</button>
           <button id="cashFlowPrint" type="button" class="primary-button">Print Cash Flow</button>
         </div>
       </div>
@@ -994,6 +995,45 @@ async function saveCashFlowEntry(event) {
   }
 }
 
+async function downloadCashFlow() {
+  const button = document.querySelector("#cashFlowDownload");
+  const from = document.querySelector("#cashFlowFrom").value || monthStartYmd();
+  const to = document.querySelector("#cashFlowTo").value || manilaYmd();
+  if (from > to) return toast("Cash Flow From date cannot be after To date.");
+  if (button) button.disabled = true;
+  try {
+    const data = await api("/api/admin/cash-flow?from=" + encodeURIComponent(from) + "&to=" + encodeURIComponent(to));
+    const rows = data.rows || [];
+    if (!rows.length) return toast("No cash flow records to download.");
+    const money = n => n == null ? "" : Number(n).toFixed(2);
+    const total = field => money(rows.reduce((sum, row) => sum + Number(row[field] || 0), 0));
+    const safeNote = n => /^[\s]*[=+\-@\t\r\n]/.test(String(n || "")) ? "'" + n : String(n || "");
+    const lines = [
+      ["INYOU Water POS | Cash Flow Report"],
+      ["From", data.from || from, "To", data.to || to, "Currency", "PHP"],
+      [],
+      ["Cash Flow Ledger"],
+      ["Date","Petty Cash","Daily Income","Cash","Cash Txn Ct","GCash","GCash Txns","Other Banks","Total Txns","Expenses","Expected Total","Actual","Variance"],
+      ...rows.map(row => [row.date,money(row.pettyCash),money(row.dailyIncome),money(row.cash),Number(row.cashTxns || 0),money(row.gcash),Number(row.gcashTxns || 0),money(row.other),Number(row.transactionCount || 0),money(row.expenses),money(row.expectedTotal),money(row.actual),money(row.variance)]),
+      ["TOTAL","",total("dailyIncome"),total("cash"),"",total("gcash"),"","","",total("expenses"),"","",""],
+      [],
+      ["Bank Ledger"],
+      ["Date","Bank Balance","Credit to Bank","Debit from Bank","Running Bank Total","Note"],
+      ...rows.map(row => [row.date,money(row.bankPetty),money(row.creditToBank),money(row.debitFromBank),money(row.runningBankTotal),safeNote(row.note)])
+    ];
+    const csv = lines.map(line => line.map(value => '"' + String(value ?? "").replace(/"/g, '""') + '"').join(",")).join("\r\n");
+    const url = URL.createObjectURL(new Blob(["\uFEFF", csv], {type:"text/csv;charset=utf-8"}));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "Water-POS-Cash-Flow-" + from + "-to-" + to + ".csv";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) { toast(error.message); }
+  finally { if (button) button.disabled = false; }
+}
+
 function printCashFlow() {
   const rows = document.querySelectorAll("#cashFlowBody tr[data-cashflow-date]");
   if (!rows.length) return toast("No cash flow records to print.");
@@ -1025,6 +1065,7 @@ function bindLedgerUi() {
   document.querySelector("#cashFlowSettingsForm")?.addEventListener("submit", saveCashFlowSettings);
   document.querySelector("#cashFlowEntryForm")?.addEventListener("submit", saveCashFlowEntry);
   document.querySelector("#cashFlowRefresh")?.addEventListener("click", loadCashFlow);
+  document.querySelector("#cashFlowDownload")?.addEventListener("click", downloadCashFlow);
   document.querySelector("#cashFlowPrint")?.addEventListener("click", printCashFlow);
   document.querySelector("#cashFlowFrom")?.addEventListener("change", loadCashFlow);
   document.querySelector("#cashFlowTo")?.addEventListener("change", loadCashFlow);
