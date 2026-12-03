@@ -921,6 +921,17 @@ async function loadCashFlow() {
       <td class="${cashFlowVarianceClass(row.variance)}">${row.variance == null ? "—" : ledgerMoney(row.variance)}</td>
     </tr>`).join("") : '<tr><td colspan="13" class="cashflow-empty">No cash flow records for this range.</td></tr>';
 
+    // Range totals are flows, not carried daily balances.
+    if (rows.length) {
+      const footer = document.createElement("tr");
+      footer.className = "cashflow-total";
+      footer.innerHTML = `<td>TOTAL</td><td>—</td><td>${ledgerMoney(total("dailyIncome"))}</td><td>${ledgerMoney(total("cash"))}</td><td>—</td><td>${ledgerMoney(total("gcash"))}</td><td>—</td><td>—</td><td>—</td><td>${ledgerMoney(total("expenses"))}</td><td>—</td><td>—</td><td>—</td>`;
+      for (const cell of footer.cells) {
+        Object.assign(cell.style, {background:"#e0f2e9", color:"#174d3d", fontWeight:"800", borderTop:"2px solid #168561", borderBottom:"2px solid #168561"});
+      }
+      cashBody.appendChild(footer);
+    }
+
     const bankBody = document.querySelector("#cashFlowBankBody");
     bankBody.innerHTML = rows.length ? rows.map(row => `<tr data-cashflow-date="${ledgerEscape(row.date)}" class="${row.date === selected ? "cashflow-selected" : ""}" title="Edit bank entry for ${ledgerEscape(row.date)}">
       <td><strong>${ledgerEscape(row.date)}</strong></td>
