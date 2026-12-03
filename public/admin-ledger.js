@@ -995,43 +995,74 @@ async function saveCashFlowEntry(event) {
   }
 }
 
+// Generate a landscape A4 PDF locally, without external scripts or print dialogs.
+function cashFlowPdf(data, from, to) {
+  const rows = data.rows || [];
+  const W=842,H=595, margin=28, width=W-2*margin;
+  const pages=[];
+  let ops=[], y=0;
+  const ascii = v => String(v ?? "").normalize("NFKD").replace(/[\u0300-\u036f]/g,"").replace(/₱/g,"PHP ").replace(/[–—]/g,"-").replace(/[^\x20-\x7e]/g,"?");
+  const escape = v => ascii(v).replace(/([\\()])/g,"\\$1");
+  const text = (v,x,top,size=8,bold=false,color="0.12 0.22 0.26") => {
+    ops.push(color+" rg BT /"+(bold?"F2":"F1")+" "+size+" Tf 1 0 0 1 "+x.toFixed(2)+" "+(H-top).toFixed(2)+" Tm ("+escape(v)+") Tj ET");
+  };
+  const rect=(x,top,w,h,color)=>ops.push(color+" rg "+x+" "+(H-top-h)+" "+w+" "+h+" re f");
+  const line=(top,color="0.85 0.89 0.90")=>ops.push(color+" RG 0.5 w "+margin+" "+(H-top)+" m "+(W-margin)+" "+(H-top)+" l S");
+  function finish(){ if(!ops.length)return; line(H-32);text("INYOU Water POS  |  Cash Flow Report",margin,H-17,8);text("Page "+(pages.length+1),W-75,H-17,8);pages.push(ops.join("\n"));ops=[]; }
+  function page(title){finish();text("INYOU Water POS",margin,34,18,true);text("Cash Flow Report  |  "+from+" to "+to+"  |  PHP",margin,52,10);text(title,margin,80,12,true);y=94;}
+  const money=n=>n==null?"-":Number(n).toFixed(2);
+  const total=f=>money(rows.reduce((s,r)=>s+Number(r[f]||0),0));
+  function table(title, headers, widths, records, note){
+    page(title);
+    const scale=width/widths.reduce((a,b)=>a+b,0);
+    const cols=widths.map(w=>w*scale);
+    function header(){rect(margin,y,width,28,"0.91 0.95 0.95");let x=margin;headers.forEach((h,i)=>{h.split("|").forEach((s,j)=>text(s,x+4,y+11+j*9,7,true));x+=cols[i];});y+=28;}
+    header();
+    for(const record of records){
+      const isTotal=record[0]==="TOTAL";
+      const cells=record.map((v,i)=>{const s=ascii(v);const max=Math.max(1,Math.floor((cols[i]-8)/4.5));return s.length>max?s.match(new RegExp(".{1,"+max+"}","g")):[s];});
+      const rowHeight=Math.max(21,Math.max(...cells.map(a=>a.length))*10+9);
+      if(y+rowHeight>H-61){page(title+" (continued)");header();}
+      if(isTotal)rect(margin,y,width,rowHeight,"0.88 0.95 0.91");
+      let x=margin;
+      cells.forEach((a,i)=>{a.forEach((s,j)=>text(s,x+4,y+13+j*10,8,isTotal));x+=cols[i];});
+      y+=rowHeight;line(y,isTotal?"0.09 0.52 0.38":undefined);
+    }
+    if(y+25>H-40)page(title+" (continued)");
+    text(note,margin,y+18,8);
+  }
+  table("Cash Flow Ledger",["Date","Petty|Cash","Daily|Income","Cash","Cash|Txn Ct","GCash","GCash|Txns","Other|Banks","Total|Txns","Expenses","Expected|Total","Actual","Variance"],[72,59,65,60,40,59,40,59,40,61,65,60,60],[
+    ...rows.map(r=>[r.date,money(r.pettyCash),money(r.dailyIncome),money(r.cash),Number(r.cashTxns||0),money(r.gcash),Number(r.gcashTxns||0),money(r.other),Number(r.transactionCount||0),money(r.expenses),money(r.expectedTotal),money(r.actual),money(r.variance)]),
+    ["TOTAL","-",total("dailyIncome"),total("cash"),"-",total("gcash"),"-","-","-",total("expenses"),"-","-","-"]
+  ],"Expected Total = Petty Cash + Cash - Expenses. Variance = Actual - Expected Total.");
+  table("Bank Ledger",["Date","Bank Balance","Credit to Bank","Debit from Bank","Running Bank Total","Note"],[80,110,110,110,120,256],rows.map(r=>[r.date,money(r.bankPetty),money(r.creditToBank),money(r.debitFromBank),money(r.runningBankTotal),r.note||"-"]),"Running Bank Total = Opening Bank Balance + Credits - Debits, including saved overrides.");
+  finish();
+  const objects=["<< /Type /Catalog /Pages 2 0 R >>","", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>"];
+  const kids=[];
+  for(const stream of pages){const id=objects.length+1;kids.push(id+" 0 R");objects.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents "+(id+1)+" 0 R >>");objects.push("<< /Length "+stream.length+" >>\nstream\n"+stream+"\nendstream");}
+  objects[1]="<< /Type /Pages /Count "+kids.length+" /Kids ["+kids.join(" ")+"] >>";
+  let pdf="%PDF-1.4\n";const offsets=[0];
+  objects.forEach((o,i)=>{offsets.push(pdf.length);pdf+=(i+1)+" 0 obj\n"+o+"\nendobj\n";});
+  const xref=pdf.length;pdf+="xref\n0 "+offsets.length+"\n0000000000 65535 f \n"+offsets.slice(1).map(o=>String(o).padStart(10,"0")+" 00000 n \n").join("")+"trailer\n<< /Size "+offsets.length+" /Root 1 0 R >>\nstartxref\n"+xref+"\n%%EOF\n";
+  return new Blob([pdf],{type:"application/pdf"});
+}
+
 async function downloadCashFlow() {
-  const button = document.querySelector("#cashFlowDownload");
-  const from = document.querySelector("#cashFlowFrom").value || monthStartYmd();
-  const to = document.querySelector("#cashFlowTo").value || manilaYmd();
-  if (from > to) return toast("Cash Flow From date cannot be after To date.");
-  if (button) button.disabled = true;
-  try {
-    const data = await api("/api/admin/cash-flow?from=" + encodeURIComponent(from) + "&to=" + encodeURIComponent(to));
-    const rows = data.rows || [];
-    if (!rows.length) return toast("No cash flow records to download.");
-    const money = n => n == null ? "" : Number(n).toFixed(2);
-    const total = field => money(rows.reduce((sum, row) => sum + Number(row[field] || 0), 0));
-    const safeNote = n => /^[\s]*[=+\-@\t\r\n]/.test(String(n || "")) ? "'" + n : String(n || "");
-    const lines = [
-      ["INYOU Water POS | Cash Flow Report"],
-      ["From", data.from || from, "To", data.to || to, "Currency", "PHP"],
-      [],
-      ["Cash Flow Ledger"],
-      ["Date","Petty Cash","Daily Income","Cash","Cash Txn Ct","GCash","GCash Txns","Other Banks","Total Txns","Expenses","Expected Total","Actual","Variance"],
-      ...rows.map(row => [row.date,money(row.pettyCash),money(row.dailyIncome),money(row.cash),Number(row.cashTxns || 0),money(row.gcash),Number(row.gcashTxns || 0),money(row.other),Number(row.transactionCount || 0),money(row.expenses),money(row.expectedTotal),money(row.actual),money(row.variance)]),
-      ["TOTAL","",total("dailyIncome"),total("cash"),"",total("gcash"),"","","",total("expenses"),"","",""],
-      [],
-      ["Bank Ledger"],
-      ["Date","Bank Balance","Credit to Bank","Debit from Bank","Running Bank Total","Note"],
-      ...rows.map(row => [row.date,money(row.bankPetty),money(row.creditToBank),money(row.debitFromBank),money(row.runningBankTotal),safeNote(row.note)])
-    ];
-    const csv = lines.map(line => line.map(value => '"' + String(value ?? "").replace(/"/g, '""') + '"').join(",")).join("\r\n");
-    const url = URL.createObjectURL(new Blob(["\uFEFF", csv], {type:"text/csv;charset=utf-8"}));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "Water-POS-Cash-Flow-" + from + "-to-" + to + ".csv";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  } catch (error) { toast(error.message); }
-  finally { if (button) button.disabled = false; }
+  const button=document.querySelector("#cashFlowDownload");
+  const from=document.querySelector("#cashFlowFrom").value||monthStartYmd();
+  const to=document.querySelector("#cashFlowTo").value||manilaYmd();
+  if(from>to)return toast("Cash Flow From date cannot be after To date.");
+  if(button)button.disabled=true;
+  try{
+    const data=await api("/api/admin/cash-flow?from="+encodeURIComponent(from)+"&to="+encodeURIComponent(to));
+    if(!data.rows?.length)return toast("No cash flow records to download.");
+    const url=URL.createObjectURL(cashFlowPdf(data,data.from||from,data.to||to));
+    const link=document.createElement("a");
+    link.href=url;link.download="Water-POS-Cash-Flow-"+from+"-to-"+to+".pdf";
+    document.body.appendChild(link);link.click();link.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }catch(error){toast(error.message);}
+  finally{if(button)button.disabled=false;}
 }
 
 function printCashFlow() {
